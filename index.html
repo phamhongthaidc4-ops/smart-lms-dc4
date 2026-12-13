@@ -250,7 +250,7 @@
       <button id="btn-mobile-menu" onclick="toggleMobileDrawer()" class="lg:hidden p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700" aria-label="Mở menu">
         <i data-lucide="menu" class="w-5 h-5"></i>
       </button>
-      <div onclick="navigateTo(AppState.lockedStudentMode ? 'student_portal' : 'subject_hub')" class="flex items-center gap-2.5 cursor-pointer min-w-0">
+      <div onclick="navigateTo((AppState.lockedStudentMode || AppState.lockedSubject) ? 'student_portal' : 'subject_hub')" class="flex items-center gap-2.5 cursor-pointer min-w-0">
         <div class="w-10 h-10 rounded-xl floating-3d-badge flex items-center justify-center text-white shrink-0">
           <i data-lucide="graduation-cap" class="w-5 h-5"></i>
         </div>
@@ -276,7 +276,7 @@
         <i id="dark-mode-icon" data-lucide="moon" class="w-4 h-4"></i>
         <span class="hidden sm:inline" id="dark-mode-label">Tối</span>
       </button>
-      <button id="btn-quick-deploy" onclick="openDeployModal()" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-emerald text-xs font-bold">
+      <button id="btn-quick-deploy" onclick="openDeployModal()" style="display:none" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-emerald text-xs font-bold">
         <i data-lucide="qr-code" class="w-4 h-4"></i> Triển khai thi
       </button>
       <button id="btn-role-switch" onclick="handleRoleSwitchClick()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-primary text-xs font-bold">
@@ -2239,10 +2239,13 @@ function doPost(e) {
 const AppState = {
   currentPage: "subject_hub",
   selectedSubject: "ALL",
-  role: "teacher", // "teacher" | "student"
+  role: "student", // Mặc định chế độ Học sinh an toàn (GV mở bằng PIN)
   lockedStudentMode: false,
+  studentDeployScope: "", // "" (link gốc) | "all" | "subject" | "exam"
+  lockedSubject: "", // Khóa riêng 1 môn học khi ?mode=student_subject
+  deployModal: { mode: "all", subject: "Sinh học", examCode: "" },
   darkMode: false,
-  teacherPinUnlocked: true,
+  teacherPinUnlocked: false,
   teacherPin: "0886170377",
   exams: [],
   selectedExamId: "EX-BIO-0448",
@@ -2254,7 +2257,7 @@ const AppState = {
   mistakes: [],
   gsheetsConfig: {
     webAppUrl: DEFAULT_APPS_SCRIPT_URL,
-    deployedWebUrl: "",
+    deployedWebUrl: "https://phamhongthaidc4-ops.github.io/smart-lms-dc4/",
     autoSyncOnSubmit: true,
     lastSyncAt: null,
     lastSyncStatus: "Sẵn sàng kết nối 2 chiều"
@@ -2310,14 +2313,50 @@ function loadAllState() {
     return;
   }
 
-  // Check URL query parameters (?mode=student_locked&code=...&gs=...)
+  // Helper ánh xạ slug môn học gọn đẹp cho URL & QR (?mode=student_subject&subject=...)
+  function resolveSubjectFromParam(raw) {
+    const k = String(raw || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[\s_]+/g, "-");
+    if (!k) return "";
+    if (k === "toan" || k === "toan-hoc" || k.includes("toan")) return "Toán học";
+    if (k === "vat-li" || k === "vat-ly" || k === "li" || k === "ly" || k.includes("vat-l")) return "Vật lí";
+    if (k === "hoa" || k === "hoa-hoc" || k.includes("hoa")) return "Hóa học";
+    if (k === "sinh" || k === "sinh-hoc" || k.includes("sinh")) return "Sinh học";
+    if (k.includes("su")) return "Lịch sử";
+    if (k.includes("dia")) return "Địa lí";
+    if (k.includes("ktpl") || k.includes("kinh-te")) return "GDKT & Pháp luật";
+    if (k.includes("cong-nghe")) return "Công nghệ";
+    if (k.includes("tin")) return "Tin học";
+    return (typeof getCanonicalSubjectName === "function") ? getCanonicalSubjectName(raw) : raw;
+  }
+
+  // Luôn khởi động ở chế độ Học sinh an toàn (ẩn menu GV, yêu cầu PIN khi GV bấm mở khóa)
+  AppState.role = "student";
+  AppState.teacherPinUnlocked = false;
+  AppState.lockedStudentMode = false;
+  AppState.studentDeployScope = "";
+  AppState.lockedSubject = "";
+
+  // Check URL query parameters (?mode=student_all | student_subject&subject=... | student_locked&code=...&gs=...)
   let urlGsOverride = "";
   try {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("mode") === "student_locked") {
+    const modeParam = (params.get("mode") || "").trim().toLowerCase();
+    const subjectParam = (params.get("subject") || "").trim();
+    if (modeParam === "student_locked") {
+      AppState.studentDeployScope = "exam";
       AppState.lockedStudentMode = true;
       AppState.role = "student";
       AppState.currentPage = "student_portal";
+    } else if (modeParam === "student_subject") {
+      AppState.studentDeployScope = "subject";
+      AppState.lockedSubject = resolveSubjectFromParam(subjectParam) || "Sinh học";
+      AppState.selectedSubject = AppState.lockedSubject;
+      AppState.role = "student";
+      AppState.currentPage = "student_portal";
+    } else if (modeParam === "student_all") {
+      AppState.studentDeployScope = "all";
+      AppState.role = "student";
+      AppState.currentPage = "subject_hub";
     }
     const urlCode = (params.get("code") || "").trim();
     if (urlCode) AppState.pendingCloudExamCode = urlCode;
@@ -2329,7 +2368,8 @@ function loadAllState() {
   if (prof) {
     AppState.darkMode = !!prof.darkMode;
     AppState.teacherPin = (prof.teacherPin && prof.teacherPin !== "2026") ? prof.teacherPin : "0886170377";
-    AppState.teacherPinUnlocked = prof.teacherPinUnlocked !== false;
+    // Không tự động mở khóa quyền Giáo viên từ localStorage để bảo mật tuyệt đối cho học sinh
+    AppState.teacherPinUnlocked = false;
   }
 
   const defaultExams = createDefaultExams();
@@ -2362,7 +2402,15 @@ function loadAllState() {
     ensureDemoStemExamsSeeded();
   }
   AppState.selectedExamId = AppState.exams[0].id;
-  if (!AppState.lockedStudentMode && !AppState.pendingCloudExamCode) {
+  if (AppState.lockedSubject) {
+    AppState.selectedSubject = AppState.lockedSubject;
+    const subMatches = (typeof getExamsForSubject === "function")
+      ? getExamsForSubject(AppState.lockedSubject).filter(e => e.examCategory !== "topic_practice")
+      : AppState.exams.filter(e => e.examCategory !== "topic_practice");
+    const primarySubEx = subMatches.find(e => e.examCategory === "hk1_practice") || subMatches[0] || AppState.exams[0];
+    if (primarySubEx) AppState.selectedExamId = primarySubEx.id;
+    AppState.currentPage = "student_portal";
+  } else if (!AppState.lockedStudentMode && !AppState.pendingCloudExamCode) {
     const savedSubj = (typeof LS_SUBJECT_KEY !== "undefined") ? safeLSGet(LS_SUBJECT_KEY, "ALL") : "ALL";
     AppState.selectedSubject = savedSubj || "ALL";
     AppState.currentPage = "subject_hub";
@@ -2398,8 +2446,11 @@ function loadAllState() {
   }
   if (urlGsOverride) AppState.gsheetsConfig.webAppUrl = urlGsOverride;
   try {
-    if (!AppState.gsheetsConfig.deployedWebUrl && window.location.protocol === "https:" && !window.location.hostname.includes("usercontent.goog")) {
+    if ((!AppState.gsheetsConfig.deployedWebUrl || !String(AppState.gsheetsConfig.deployedWebUrl).trim()) && window.location.protocol === "https:" && !window.location.hostname.includes("usercontent.goog")) {
       AppState.gsheetsConfig.deployedWebUrl = window.location.origin + window.location.pathname;
+    }
+    if (!String(AppState.gsheetsConfig.deployedWebUrl || "").trim()) {
+      AppState.gsheetsConfig.deployedWebUrl = "https://phamhongthaidc4-ops.github.io/smart-lms-dc4/";
     }
   } catch (e) {}
 
@@ -8142,7 +8193,7 @@ function updateHeaderSubjectBadge() {
   const btn = document.getElementById("btn-subject-switch");
   const lbl = document.getElementById("header-subject-label");
   if (!btn || !lbl) return;
-  if (AppState.lockedStudentMode) {
+  if (AppState.lockedStudentMode || AppState.lockedSubject) {
     btn.classList.add("hidden");
     return;
   }
@@ -8272,9 +8323,15 @@ function renderSubjectHubView() {
           <button onclick="selectSubjectAndEnter('${s.name}', 'student_portal')" class="flex-1 py-2.5 px-3 rounded-xl btn-3d-primary text-xs font-extrabold flex items-center justify-center gap-1.5">
             <i data-lucide="play" class="w-3.5 h-3.5"></i> Vào làm bài ngay
           </button>
-          <button onclick="selectSubjectAndEnter('${s.name}', 'home')" class="py-2.5 px-3 rounded-xl btn-3d-slate text-xs font-bold flex items-center justify-center gap-1" title="Vào trang tổng quan môn ${escHtml(s.name)}">
+          ${isTeacher ? `<button onclick="selectSubjectAndEnter('${s.name}', 'home')" class="py-2.5 px-3 rounded-xl btn-3d-slate text-xs font-bold flex items-center justify-center gap-1" title="Vào trang tổng quan môn ${escHtml(s.name)}">
             <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i> Tổng quan
-          </button>
+          </button>` : (s.name === "Sinh học"
+            ? `<button onclick="selectSubjectAndEnter('${s.name}', 'topic_study')" class="py-2.5 px-3 rounded-xl btn-3d-slate text-xs font-bold flex items-center justify-center gap-1" title="Ôn tập chuyên đề môn ${escHtml(s.name)}">
+            <i data-lucide="book-open-check" class="w-3.5 h-3.5"></i> Ôn tập CĐ
+          </button>`
+            : `<button onclick="selectSubjectAndEnter('${s.name}', 'ai_tutor')" class="py-2.5 px-3 rounded-xl btn-3d-slate text-xs font-bold flex items-center justify-center gap-1" title="Hỏi Gia sư AI Socratic môn ${escHtml(s.name)}">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Gia sư AI
+          </button>`)}
         </div>
       </div>
     `;
@@ -8325,9 +8382,11 @@ function renderSubjectHubView() {
             </p>
           </div>
           <div class="flex flex-wrap lg:flex-col gap-2 shrink-0">
-            <button onclick="selectSubjectAndEnter('ALL', 'home')" class="px-4 py-2.5 rounded-xl bg-white text-blue-800 hover:bg-blue-50 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow">
+            ${isTeacher ? `<button onclick="selectSubjectAndEnter('ALL', 'home')" class="px-4 py-2.5 rounded-xl bg-white text-blue-800 hover:bg-blue-50 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow">
               <i data-lucide="layers" class="w-4 h-4"></i> Xem tổng quan tất cả môn (${totalExams} đề)
-            </button>
+            </button>` : `<button onclick="navigateTo('student_portal')" class="px-4 py-2.5 rounded-xl bg-white text-blue-800 hover:bg-blue-50 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow">
+              <i data-lucide="play" class="w-4 h-4"></i> Vào Cổng thi Học sinh (${totalExams} đề)
+            </button>`}
             ${isTeacher ? `
             <button onclick="navigateTo('teacher_report')" class="px-4 py-2.5 rounded-xl bg-amber-300 text-slate-900 hover:bg-amber-200 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow">
               <i data-lucide="filter" class="w-4 h-4"></i> Lọc &amp; Xuất KQ HS (${totalSubs} lượt)
@@ -8425,10 +8484,24 @@ const NAV_ITEMS = [
 ];
 
 function getVisibleNavItems() {
-  if (AppState.lockedStudentMode || AppState.role === "student") {
-    return NAV_ITEMS.filter(item => item.group === "student" || item.id === "history" || (!AppState.lockedStudentMode && (item.id === "home" || item.id === "subject_hub")));
+  const isTeacher = AppState.role === "teacher" && AppState.teacherPinUnlocked && !AppState.lockedStudentMode && !AppState.studentDeployScope;
+  if (isTeacher) return NAV_ITEMS;
+  if (AppState.lockedStudentMode) {
+    return NAV_ITEMS.filter(item => ["student_portal", "exam_room", "exam_result", "ai_tutor", "mistakes", "history"].includes(item.id));
   }
-  return NAV_ITEMS;
+  if (AppState.lockedSubject) {
+    const activePkg = (typeof getActiveTopicPackage === "function") ? getActiveTopicPackage() : null;
+    const hasTopicForLocked = activePkg && ((typeof getCanonicalSubjectName === "function")
+      ? getCanonicalSubjectName(activePkg.subject || "Sinh học") === AppState.lockedSubject
+      : (activePkg.subject || "Sinh học") === AppState.lockedSubject);
+    return NAV_ITEMS.filter(item => {
+      if (["student_portal", "exam_room", "exam_result", "ai_tutor", "mistakes", "history"].includes(item.id)) return true;
+      if (hasTopicForLocked && (item.id === "topic_study" || item.id === "topic_practice")) return true;
+      return false;
+    });
+  }
+  // Chế độ Học sinh mặc định (link gốc hoặc ?mode=student_all): mở đủ 4 môn - 12 đề + ôn tập, ẩn sạch menu Giáo viên
+  return NAV_ITEMS.filter(item => item.group === "student" || item.id === "subject_hub" || item.id === "history");
 }
 
 function renderSidebarNav() {
@@ -8453,13 +8526,18 @@ function renderSidebarNav() {
   if (desktopList) desktopList.innerHTML = html;
   if (mobileList) mobileList.innerHTML = html;
 
-  // Hide teacher controls in lockedStudentMode
+  // Bộ 3 chế độ Triển khai thi CHỈ hiển thị khi đã xác thực Giáo viên; link gốc mặc định ở chế độ Học sinh có nút "Giáo viên" để GV bấm nhập PIN
+  const isTeacherUnlocked = AppState.role === "teacher" && AppState.teacherPinUnlocked && !AppState.lockedStudentMode && !AppState.studentDeployScope;
   const btnDeploy = document.getElementById("btn-quick-deploy");
   const btnRole = document.getElementById("btn-role-switch");
   const roleTxt = document.getElementById("role-switch-text");
-  if (btnDeploy) btnDeploy.style.display = (AppState.lockedStudentMode || AppState.role === "student") ? "none" : "";
-  if (btnRole) btnRole.style.display = AppState.lockedStudentMode ? "none" : "";
-  if (roleTxt) roleTxt.textContent = AppState.role === "teacher" ? "Giáo viên" : "Học sinh";
+  if (btnDeploy) btnDeploy.style.display = isTeacherUnlocked ? "" : "none";
+  if (btnRole) {
+    const hideRoleSwitch = AppState.lockedStudentMode || !!AppState.studentDeployScope;
+    btnRole.style.display = hideRoleSwitch ? "none" : "";
+    btnRole.title = isTeacherUnlocked ? "Đang ở chế độ Giáo viên — bấm để khóa về chế độ Học sinh" : "Đăng nhập chế độ Giáo viên bằng mã PIN";
+  }
+  if (roleTxt) roleTxt.textContent = isTeacherUnlocked ? "Khóa → Học sinh" : "Giáo viên";
 }
 
 // ==================== PAGE 1: HOME LMS 3D ====================
@@ -9141,8 +9219,16 @@ function renderStudentPortalView() {
         const subExams = (typeof getExamsForSubject === "function")
           ? getExamsForSubject(curSub).filter(e => e.examCategory !== "topic_practice").sort((a, b) => (a.examCategory === "hk1_practice" ? 0 : 1) - (b.examCategory === "hk1_practice" ? 0 : 1))
           : [exam];
+        const isSingleSubLocked = !!AppState.lockedSubject;
         return `
         <div class="card-3d p-3.5 sm:p-4 bg-slate-50/90 border border-slate-200 space-y-3">
+          ${isSingleSubLocked ? `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] font-extrabold uppercase tracking-wider text-blue-700 flex items-center gap-1.5">
+              <i data-lucide="book-marked" class="w-3.5 h-3.5 text-blue-600"></i> Chế độ ôn tập &amp; luyện thi riêng môn ${escHtml(curSub)}
+            </span>
+            <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-extrabold">${subExams.length} đề sẵn sàng</span>
+          </div>` : `
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
               <i data-lucide="compass" class="w-3.5 h-3.5 text-indigo-600"></i> Chọn môn học &amp; mã đề luyện tập (4 môn KHTN)
@@ -9155,7 +9241,7 @@ function renderStudentPortalView() {
               const active = curSub === subName;
               return list.length ? `<button onclick="selectSubjectAndEnter('${subName}', 'student_portal')" class="px-3 py-1.5 rounded-xl text-xs font-extrabold border transition ${active ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'}">${escHtml(subName)} <span class="opacity-80 font-semibold">(${list.length} đề)</span></button>` : "";
             }).join("")}
-          </div>
+          </div>`}
           ${subExams.length ? `
           <div class="pt-2 border-t border-slate-200/80 space-y-1.5">
             <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Đề thi môn ${escHtml(curSub)} (${subExams.length} đề sẵn sàng):</div>
@@ -10441,8 +10527,14 @@ function printReportA4(kind) {
 
 // ==================== ROUTER & ROLE / PIN SECURITY ====================
 function navigateTo(pageId) {
-  if ((AppState.lockedStudentMode || AppState.role === "student") && ["teacher_admin", "word_upload", "topic_studio", "question_bank", "exam_config", "analytics", "edu_ai", "teacher_report", "gsheets"].includes(pageId)) {
-    showToast("Tính năng này chỉ dành cho Giáo viên.", "warn");
+  const isTeacherUnlocked = AppState.role === "teacher" && AppState.teacherPinUnlocked && !AppState.lockedStudentMode && !AppState.studentDeployScope;
+  if (!isTeacherUnlocked && ["home", "teacher_admin", "word_upload", "topic_studio", "question_bank", "exam_config", "analytics", "edu_ai", "teacher_report", "gsheets"].includes(pageId)) {
+    showToast("Tính năng này chỉ dành cho Giáo viên (vui lòng bấm nút Giáo viên và nhập mã PIN).", "warn");
+    return;
+  }
+  if ((AppState.lockedStudentMode || AppState.lockedSubject) && pageId === "subject_hub") {
+    AppState.currentPage = "student_portal";
+    renderCurrentView();
     return;
   }
   AppState.currentPage = pageId;
@@ -10452,14 +10544,14 @@ function navigateTo(pageId) {
 }
 
 function handleRoleSwitchClick() {
-  if (AppState.lockedStudentMode) return;
-  if (AppState.role === "teacher") {
+  if (AppState.lockedStudentMode || AppState.studentDeployScope) return;
+  if (AppState.role === "teacher" && AppState.teacherPinUnlocked) {
     AppState.role = "student";
     AppState.teacherPinUnlocked = false;
     saveProfileState();
-    AppState.currentPage = "student_portal";
+    AppState.currentPage = "subject_hub";
     renderCurrentView();
-    showToast("Đã chuyển sang chế độ Học sinh (đã khóa quyền Giáo viên bằng PIN).");
+    showToast("Đã khóa quyền Giáo viên và trở về chế độ Học sinh an toàn.");
   } else {
     openModal(`
       <div class="space-y-4">
@@ -10467,14 +10559,15 @@ function handleRoleSwitchClick() {
           <h3 class="font-extrabold text-base flex items-center gap-2"><i data-lucide="lock" class="w-4 h-4 text-amber-600"></i> Xác thực Mã PIN Giáo viên</h3>
           <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
-        <p class="text-xs text-slate-500">Nhập mã PIN giáo viên để mở lại phân hệ quản trị (Liên hệ tác giả để lấy mã PIN hoặc nhập SĐT tác giả: <code>0886170377</code>).</p>
-        <input id="modal-pin-input" type="password" placeholder="Nhập mã PIN..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono" />
+        <p class="text-xs text-slate-600 leading-relaxed">Chế độ quản trị, ngân hàng đề (đáp án) và bộ 3 chế độ Triển khai thi được bảo vệ bằng mã PIN riêng của Giáo viên.</p>
+        <input id="modal-pin-input" type="password" inputmode="numeric" autocomplete="off" placeholder="Nhập mã PIN giáo viên..." onkeydown="if(event.key==='Enter') verifyPinAndSwitchToTeacher()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono" />
         <div class="flex justify-end gap-2">
           <button onclick="closeModal()" class="px-4 py-2 rounded-xl btn-3d-slate text-xs font-bold">Hủy</button>
           <button onclick="verifyPinAndSwitchToTeacher()" class="px-4 py-2 rounded-xl btn-3d-primary text-xs font-bold">Xác nhận mở khóa</button>
         </div>
       </div>
     `);
+    setTimeout(() => { try { document.getElementById("modal-pin-input")?.focus(); } catch (e) {} }, 60);
   }
 }
 
@@ -11407,64 +11500,217 @@ function deleteMistakeItem(id) {
 }
 
 // ==================== DEPLOY EXAM MODAL (NO BLOB URL BUG! APPS SCRIPT + QR + STANDALONE HTML) ====================
+function getDeploySubjectSlug(canon) {
+  const c = (typeof getCanonicalSubjectName === "function") ? getCanonicalSubjectName(canon) : canon;
+  if (c === "Toán học") return "toan-hoc";
+  if (c === "Vật lí") return "vat-li";
+  if (c === "Hóa học") return "hoa-hoc";
+  if (c === "Sinh học") return "sinh-hoc";
+  if (c === "Lịch sử") return "lich-su";
+  if (c === "Địa lí") return "dia-li";
+  if (c === "GDKT & Pháp luật") return "gdkt-pl";
+  if (c === "Công nghệ") return "cong-nghe";
+  if (c === "Tin học") return "tin-hoc";
+  return encodeURIComponent(c || "sinh-hoc");
+}
+
 function saveDeployedWebUrlFromModal() {
   const val = (document.getElementById("deploy-web-url-input")?.value || "").trim();
   if (val && !val.startsWith("https://")) { showToast("Đường dẫn GitHub Pages phải bắt đầu bằng https://", "warn"); return; }
-  AppState.gsheetsConfig.deployedWebUrl = val;
+  AppState.gsheetsConfig.deployedWebUrl = val || "https://phamhongthaidc4-ops.github.io/smart-lms-dc4/";
   saveGsheetsState();
   openDeployModal();
   showToast("Đã cập nhật link GitHub Pages & tái tạo mã QR!");
 }
 
+function setDeployModalMode(mode) {
+  if (!AppState.deployModal) AppState.deployModal = { mode: "all", subject: "Sinh học", examCode: "" };
+  AppState.deployModal.mode = mode;
+  openDeployModal();
+}
+
+function setDeployModalSubject(subjectName) {
+  if (!AppState.deployModal) AppState.deployModal = { mode: "subject", subject: subjectName, examCode: "" };
+  AppState.deployModal.subject = subjectName;
+  AppState.deployModal.mode = "subject";
+  openDeployModal();
+}
+
+function setDeployModalExamCode(examCode) {
+  if (!AppState.deployModal) AppState.deployModal = { mode: "exam", subject: "Sinh học", examCode: examCode };
+  AppState.deployModal.examCode = examCode;
+  AppState.deployModal.mode = "exam";
+  const matched = (AppState.exams || []).find(e => e.code === examCode);
+  if (matched) AppState.selectedExamId = matched.id;
+  openDeployModal();
+}
+
+function downloadDeployQrSvg(filename) {
+  const el = document.querySelector("#deploy-qr-box svg");
+  if (!el) { showToast("Chưa có mã QR để tải.", "warn"); return; }
+  const svgStr = new XMLSerializer().serializeToString(el);
+  const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename || "QR_Trien_Khai_SMART_LMS.svg";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300);
+  showToast("Đã tải ảnh mã QR (.svg)!", "ok");
+}
+
 function openDeployModal() {
-  const exam = getSelectedExam();
+  const isTeacherUnlocked = AppState.role === "teacher" && AppState.teacherPinUnlocked && !AppState.lockedStudentMode && !AppState.studentDeployScope;
+  if (!isTeacherUnlocked) {
+    showToast("Tính năng Triển khai thi chỉ dành cho Giáo viên (vui lòng đăng nhập mã PIN).", "warn");
+    return;
+  }
+
+  const allRealExams = (AppState.exams || []).filter(e => e.examCategory !== "topic_practice");
+  const curExam = getSelectedExam() || allRealExams[0];
+  if (!AppState.deployModal) {
+    AppState.deployModal = {
+      mode: "all",
+      subject: (typeof getCanonicalSubjectName === "function") ? getCanonicalSubjectName(curExam.subject || "Sinh học") : "Sinh học",
+      examCode: curExam.code
+    };
+  }
+  const dm = AppState.deployModal;
+  if (!dm.examCode || !allRealExams.some(e => e.code === dm.examCode)) dm.examCode = curExam.code;
+  const targetExam = allRealExams.find(e => e.code === dm.examCode) || curExam;
+  const targetSubject = dm.subject || "Sinh học";
+
   const gsUrl = (AppState.gsheetsConfig.webAppUrl || DEFAULT_APPS_SCRIPT_URL).trim();
-  const webUrl = (AppState.gsheetsConfig.deployedWebUrl || "").trim();
-  const studentUrl = webUrl
-    ? (webUrl.split("?")[0] + "?mode=student_locked&code=" + encodeURIComponent(exam.code) + "&gs=" + encodeURIComponent(gsUrl))
-    : (gsUrl + "?page=student&code=" + encodeURIComponent(exam.code));
+  const webUrl = (AppState.gsheetsConfig.deployedWebUrl || "https://phamhongthaidc4-ops.github.io/smart-lms-dc4/").trim();
+  const baseUrl = webUrl.split("?")[0];
+
+  let deployUrl = "";
+  let modeDesc = "";
+  let qrCaption = "";
+  let qrFilename = "QR_SMART_LMS_DC4.svg";
+
+  if (dm.mode === "all") {
+    deployUrl = baseUrl + "?mode=student_all&gs=" + encodeURIComponent(gsUrl);
+    modeDesc = "Học sinh mở link hoặc quét QR này sẽ vào ngay <b>Cổng Lựa chọn môn học</b> ở chế độ Học sinh (đủ 4 môn KHTN – " + allRealExams.length + " đề thi + gói ôn tập chuyên đề + Gia sư AI Socratic), <b>ẩn hoàn toàn menu Giáo viên &amp; đáp án</b>.";
+    qrCaption = "QR Toàn bộ 4 môn (" + allRealExams.length + " đề)";
+    qrFilename = "QR_SMART_LMS_TatCa_4Mon.svg";
+  } else if (dm.mode === "subject") {
+    const slug = getDeploySubjectSlug(targetSubject);
+    const subExams = (typeof getExamsForSubject === "function") ? getExamsForSubject(targetSubject).filter(e => e.examCategory !== "topic_practice") : [];
+    deployUrl = baseUrl + "?mode=student_subject&subject=" + encodeURIComponent(slug) + "&gs=" + encodeURIComponent(gsUrl);
+    modeDesc = "Khóa riêng môn <b>" + escHtml(targetSubject) + "</b> (" + subExams.length + " đề" + (targetSubject === "Sinh học" ? " + 4 chuyên đề ôn tập" : "") + "). Học sinh chỉ thấy các đề của môn " + escHtml(targetSubject) + ", <b>không chuyển sang môn khác và không vào được phần Giáo viên</b>.";
+    qrCaption = "QR Riêng môn " + targetSubject;
+    qrFilename = "QR_SMART_LMS_" + slug + ".svg";
+  } else {
+    deployUrl = webUrl
+      ? (baseUrl + "?mode=student_locked&code=" + encodeURIComponent(targetExam.code) + "&gs=" + encodeURIComponent(gsUrl))
+      : (gsUrl + "?page=student&code=" + encodeURIComponent(targetExam.code));
+    modeDesc = "Khóa cứng học sinh vào đúng <b>1 mã đề duy nhất: " + escHtml(targetExam.code) + "</b> (" + escHtml(targetExam.title) + "). Phù hợp cho tiết kiểm tra hoặc thi thử tập trung.";
+    qrCaption = "QR Khóa mã đề " + targetExam.code;
+    qrFilename = "QR_SMART_LMS_MaDe_" + targetExam.code + ".svg";
+  }
 
   let qrSvg = "";
   try {
     if (typeof qrcode !== "undefined") {
       const qr = qrcode(0, "L");
-      qr.addData(studentUrl);
+      qr.addData(deployUrl);
       qr.make();
       qrSvg = qr.createSvgTag({ cellSize: 3, margin: 2 });
     }
   } catch (e) {}
 
+  const subjects4 = ["Toán học", "Vật lí", "Hóa học", "Sinh học"];
+
   openModal(`
     <div class="space-y-4">
-      <div class="flex items-center justify-between">
-        <h3 class="font-extrabold text-base flex items-center gap-2"><i data-lucide="qr-code" class="w-5 h-5 text-emerald-600"></i> Triển khai thi cho Học sinh (${escHtml(exam.code)})</h3>
-        <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
-      </div>
-
-      <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 space-y-2 text-xs">
-        <div class="font-bold text-blue-900">Link GitHub Pages / Website đã triển khai (tự động tạo link ?mode=student_locked &amp; tải đề getExam):</div>
-        <div class="flex gap-1.5">
-          <input id="deploy-web-url-input" type="url" value="${escHtml(webUrl)}" placeholder="VD: https://ten-cua-ban.github.io/smart-lms-thpt/" class="flex-1 px-2.5 py-1.5 rounded-xl border border-blue-300 text-xs font-mono bg-white" />
-          <button onclick="saveDeployedWebUrlFromModal()" class="px-3 py-1.5 rounded-xl btn-3d-primary text-xs font-bold shrink-0">Cập nhật QR</button>
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-extrabold text-base flex items-center gap-2"><i data-lucide="qr-code" class="w-5 h-5 text-emerald-600"></i> Bộ 3 Chế độ Triển khai thi (Dành cho Giáo viên)</h3>
+          <p class="text-[11px] text-slate-500 mt-0.5">Mọi đường link và kể cả link gốc GitHub Pages đều mặc định khóa chế độ Học sinh, ẩn đáp án.</p>
         </div>
+        <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100 shrink-0"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
 
+      <!-- 3-Mode Selector Tabs -->
+      <div class="grid grid-cols-3 gap-2">
+        <button onclick="setDeployModalMode('all')" class="p-2.5 rounded-xl border-2 text-left transition ${dm.mode === 'all' ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-700 border-slate-200 hover:border-blue-400'}">
+          <div class="text-[10px] font-black uppercase opacity-80">Chế độ 1</div>
+          <div class="text-xs font-extrabold mt-0.5">Tất cả ${allRealExams.length} đề (4 môn)</div>
+        </button>
+        <button onclick="setDeployModalMode('subject')" class="p-2.5 rounded-xl border-2 text-left transition ${dm.mode === 'subject' ? 'bg-indigo-600 text-white border-indigo-600 shadow-md' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-400'}">
+          <div class="text-[10px] font-black uppercase opacity-80">Chế độ 2</div>
+          <div class="text-xs font-extrabold mt-0.5">Riêng 1 môn học</div>
+        </button>
+        <button onclick="setDeployModalMode('exam')" class="p-2.5 rounded-xl border-2 text-left transition ${dm.mode === 'exam' ? 'bg-emerald-600 text-white border-emerald-600 shadow-md' : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'}">
+          <div class="text-[10px] font-black uppercase opacity-80">Chế độ 3</div>
+          <div class="text-xs font-extrabold mt-0.5">Khóa cứng 1 mã đề</div>
+        </button>
+      </div>
+
+      <!-- Mode-specific Picker -->
+      ${dm.mode === "subject" ? `
+      <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
+        <div class="text-xs font-extrabold text-indigo-900">Chọn môn học cần tạo Link &amp; Mã QR riêng:</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          ${subjects4.map(subName => {
+            const cnt = (typeof getExamsForSubject === "function") ? getExamsForSubject(subName).filter(e => e.examCategory !== "topic_practice").length : 0;
+            const act = targetSubject === subName;
+            return `<button onclick="setDeployModalSubject('${subName}')" class="px-2.5 py-2 rounded-xl text-xs font-extrabold border transition ${act ? 'bg-indigo-600 text-white border-indigo-600 shadow' : 'bg-white text-slate-700 border-indigo-200 hover:bg-indigo-100'}">${escHtml(subName)} (${cnt})</button>`;
+          }).join("")}
+        </div>
+      </div>` : ''}
+
+      ${dm.mode === "exam" ? `
+      <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+        <label class="text-xs font-extrabold text-emerald-900">Chọn mã đề cần khóa cứng cho buổi thi thử / kiểm tra:</label>
+        <select onchange="setDeployModalExamCode(this.value)" class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-bold text-slate-800">
+          ${subjects4.map(subName => {
+            const list = (typeof getExamsForSubject === "function")
+              ? getExamsForSubject(subName).filter(e => e.examCategory !== "topic_practice").sort((a, b) => (a.examCategory === "hk1_practice" ? 0 : 1) - (b.examCategory === "hk1_practice" ? 0 : 1))
+              : [];
+            if (!list.length) return "";
+            return `<optgroup label="${escHtml(subName)}">${list.map(ex => `<option value="${escHtml(ex.code)}" ${ex.code === targetExam.code ? 'selected' : ''}>[${ex.examCategory === 'hk1_practice' ? 'HK1' : 'TN26'}] Mã ${escHtml(ex.code)} — ${escHtml(ex.title)} (${ex.questions.length} câu • ${ex.durationMinutes}p)</option>`).join("")}</optgroup>`;
+          }).join("")}
+        </select>
+      </div>` : ''}
+
+      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">${modeDesc}</div>
+
+      <!-- QR & Link Output -->
       <div class="grid sm:grid-cols-3 gap-4 items-center">
-        <div class="flex flex-col items-center justify-center p-3 rounded-2xl border border-slate-200 bg-white">
-          <div class="w-36 h-36 flex items-center justify-center overflow-hidden">${qrSvg || '<span class="text-xs text-slate-400">QR sẵn sàng</span>'}</div>
-          <span class="text-[11px] font-bold text-slate-600 mt-1">Quét QR vào thi ngay</span>
+        <div class="flex flex-col items-center justify-center p-3 rounded-2xl border border-slate-200 bg-white space-y-1.5">
+          <div id="deploy-qr-box" class="w-36 h-36 flex items-center justify-center overflow-hidden">${qrSvg || '<span class="text-xs text-slate-400">QR sẵn sàng</span>'}</div>
+          <span class="text-[11px] font-bold text-slate-700 text-center">${escHtml(qrCaption)}</span>
+          <button onclick="downloadDeployQrSvg('${escHtml(qrFilename)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-extrabold text-slate-700 flex items-center gap-1">
+            <i data-lucide="download" class="w-3 h-3"></i> Tải ảnh QR
+          </button>
         </div>
         <div class="sm:col-span-2 space-y-2.5">
-          <div class="text-xs font-bold text-slate-600">Cách 1: Link trực tuyến ${webUrl ? '(GitHub Pages + Tự tải đề Cloud)' : '(Google Apps Script)'}</div>
+          <div class="text-xs font-bold text-slate-600">Link triển khai (đính kèm tự động kết nối Google Sheets):</div>
           <div class="flex gap-1.5">
-            <input readonly value="${escHtml(studentUrl)}" class="flex-1 px-2.5 py-2 rounded-xl border border-slate-300 text-[11px] font-mono bg-slate-50" />
-            <button onclick="copyTextFallback('${escHtml(studentUrl)}', 'Đã sao chép link phòng thi học sinh!')" class="px-3 py-2 rounded-xl btn-3d-primary text-xs font-bold shrink-0">Copy</button>
+            <input readonly value="${escHtml(deployUrl)}" class="flex-1 px-2.5 py-2 rounded-xl border border-slate-300 text-[11px] font-mono bg-slate-50" />
+            <button onclick="copyTextFallback('${escHtml(deployUrl)}', 'Đã sao chép link triển khai học sinh!')" class="px-3 py-2 rounded-xl btn-3d-primary text-xs font-bold shrink-0">Copy</button>
           </div>
-          ${webUrl ? `<button onclick="gsActionSaveExam()" class="w-full py-2 rounded-xl btn-3d-amber text-xs font-bold flex items-center justify-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4"></i> Đẩy đề ${escHtml(exam.code)} lên Cloud (saveExam) trước khi phát QR</button>` : ''}
-          <div class="text-xs font-bold text-slate-600 pt-1">Cách 2: Xuất file HTML Cổng thi Học sinh độc lập (gửi Zalo/Classroom)</div>
-          <button onclick="downloadStandaloneStudentExamHtml()" class="w-full py-2.5 rounded-xl btn-3d-emerald text-xs font-extrabold flex items-center justify-center gap-1.5">
-            <i data-lucide="file-down" class="w-4 h-4"></i> Tải file Cong_Thi_Hoc_Sinh_${escHtml(exam.code)}.html
-          </button>
+          ${dm.mode === "all" ? `
+          <div class="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+            <span><b>Link gọn (cũng tự khóa Học sinh):</b> <code class="font-mono">${escHtml(baseUrl)}</code></span>
+            <button onclick="copyTextFallback('${escHtml(baseUrl)}', 'Đã sao chép link gốc gọn!')" class="px-2 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-bold shrink-0">Copy</button>
+          </div>` : ''}
+          ${dm.mode === "exam" ? `
+          <button onclick="gsActionSaveExam()" class="w-full py-2 rounded-xl btn-3d-amber text-xs font-bold flex items-center justify-center gap-1.5"><i data-lucide="cloud-upload" class="w-4 h-4"></i> Đẩy đề ${escHtml(targetExam.code)} lên Cloud (saveExam) trước khi phát QR</button>
+          <button onclick="downloadStandaloneStudentExamHtml()" class="w-full py-2 rounded-xl btn-3d-emerald text-xs font-extrabold flex items-center justify-center gap-1.5">
+            <i data-lucide="file-down" class="w-4 h-4"></i> Tải file Cong_Thi_Hoc_Sinh_${escHtml(targetExam.code)}.html
+          </button>` : ''}
+        </div>
+      </div>
+
+      <!-- Editable Base GitHub Pages URL -->
+      <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+        <div class="font-bold text-slate-600 text-[11px]">Địa chỉ web GitHub Pages gốc:</div>
+        <div class="flex gap-1.5">
+          <input id="deploy-web-url-input" type="url" value="${escHtml(webUrl)}" placeholder="https://phamhongthaidc4-ops.github.io/smart-lms-dc4/" class="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-mono bg-white" />
+          <button onclick="saveDeployedWebUrlFromModal()" class="px-3 py-1.5 rounded-xl btn-3d-slate text-xs font-bold shrink-0">Cập nhật QR</button>
         </div>
       </div>
     </div>
