@@ -1149,7 +1149,8 @@ const LS_KEYS = {
   ACTIVE_SESSION: "smartlms_active_session_v3"
 };
 
-const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzI3tbV4usXttVvK-UnmlBKdEOoMq-A20qT2ugegytdx91zsEV9PhzbmBIJNeoJzLdK/exec";
+const LEGACY_DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzI3tbV4usXttVvK-UnmlBKdEOoMq-A20qT2ugegytdx91zsEV9PhzbmBIJNeoJzLdK/exec";
+const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxD2d4D6HjLXl5QrUYyuvWI6SfK2i7O5iyiJJAtcI6xrdEQaFOjBspDAHFqT9c6wZKiIg/exec";
 
 function safeLSGet(key, fallback) {
   try {
@@ -2440,8 +2441,10 @@ function loadAllState() {
   const savedGs = safeLSGet(LS_KEYS.GSHEETS, null);
   if (savedGs) {
     AppState.gsheetsConfig = Object.assign(AppState.gsheetsConfig, savedGs);
-    if (!String(AppState.gsheetsConfig.webAppUrl || "").trim()) {
+    const curGsUrl = String(AppState.gsheetsConfig.webAppUrl || "").trim();
+    if (!curGsUrl || curGsUrl === LEGACY_DEFAULT_APPS_SCRIPT_URL) {
       AppState.gsheetsConfig.webAppUrl = DEFAULT_APPS_SCRIPT_URL;
+      safeLSSet(LS_KEYS.GSHEETS, AppState.gsheetsConfig);
     }
   }
   if (urlGsOverride) AppState.gsheetsConfig.webAppUrl = urlGsOverride;
